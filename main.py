@@ -48,11 +48,14 @@ revisor = Agente("Revisor", "Revise cortes antes de publicar no YouTube. Reprove
 
 # ---------- Ferramentas ----------
 def listar_lives(canal, n=5):
-    r = subprocess.run(YT + ["--flat-playlist", "-J", "--playlist-end", str(n), canal.rstrip("/") + "/streams"],
-                       capture_output=True, text=True, check=True)
+    canal = canal.strip().rstrip("/")
+    r = subprocess.run(YT + ["--flat-playlist", "-J", "--playlist-end", str(n), canal + "/streams"],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        print("yt-dlp erro:", r.stderr[-1500:])
+        raise SystemExit(1)
     return [e for e in json.loads(r.stdout).get("entries", [])
             if e.get("live_status") not in ("is_live", "is_upcoming")]
-
 def legendas(vid, pasta):
     os.makedirs(pasta, exist_ok=True)
     subprocess.run(YT + ["--skip-download", "--write-auto-subs", "--sub-langs", "pt.*,pt", "--sub-format", "vtt",
