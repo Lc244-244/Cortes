@@ -53,6 +53,19 @@ jobs:
             -w "HTTP: %{http_code}\n" \
             "https://www.youtube.com/watch?v=8pCu7jaB63g"
 
+      - name: Diagnosticar extracao do YouTube
+        continue-on-error: true
+        env:
+          VIDEO_URL: ${{ secrets.VIDEO_URL }}
+        run: |
+          yt-dlp \
+            --verbose \
+            --simulate \
+            --js-runtimes node \
+            --remote-components ejs:github \
+            --extractor-args "youtube:player_client=web,mweb,tv" \
+            "$VIDEO_URL"
+
       - name: Produzir cortes
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
