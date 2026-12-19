@@ -1,8 +1,14 @@
 """Cortes de lives 100% gratuito: Gemini (plano grátis) + legendas automáticas do YouTube + GitHub Actions.
-Agentes: Curador -> Editor-chefe -> Redator -> Revisor -> Publicador."""
+Agentes: Curador -> Editor-chefe -> Redator -> Revisor -> Publicador. Aceita vários canais."""
 import os, re, sys, json, time, shlex, subprocess, traceback, datetime as dt
 from google import genai
 from google.genai import types
+
+CANAIS = [
+    "https://www.youtube.com/@LOUDCoringa",
+    "https://www.youtube.com/@NobruTV",
+    "https://www.youtube.com/@cerol",
+]
 
 UTC = dt.timezone.utc
 PASTA, ESTADO = "saida", "estado.json"
@@ -53,12 +59,12 @@ def listar_lives(canal, n=5):
     r = subprocess.run(YT + ["--flat-playlist", "-J", "--playlist-end", str(n), canal + "/streams"],
                        capture_output=True, text=True)
     if r.returncode != 0:
-        print("ERRO do yt-dlp ao listar as lives:")
-        print(r.stderr[-2000:])
-        raise SystemExit(1)
+        print(f"Não foi possível listar as lives de {canal}:")
+        print(r.stderr[-1000:])
+        return []
     lives = [e for e in json.loads(r.stdout).get("entries", [])
              if e.get("live_status") not in ("is_live", "is_upcoming")]
-    print(f"lives encontradas: {len(lives)}")
+    print(f"lives encontradas em {canal}: {len(lives)}")
     return lives
 
 def legendas(vid, pasta):
@@ -150,7 +156,7 @@ def carregar():
 def salvar(st):
     json.dump(st, open(ESTADO, "w"), ensure_ascii=False, indent=2)
 
-def processar_live(vid, st):
+def processar_live(vid, nome_canal, st):
     pasta = f"{PASTA}/{vid}"
     segs = legendas(vid, pasta)
     if not segs:
@@ -167,49 +173,4 @@ def processar_live(vid, st):
     for i, c in enumerate(escolhidos, 1):
         try:
             c = ajustar(c, segs)
-            if c["fim"] - c["inicio"] < 5:
-                continue
-            trecho = texto(segs, c["inicio"], c["fim"])
-            copy = redator(f"Tipo: {c['tipo']}\nTrecho:\n{trecho}")
-            v = revisor(f"Título: {copy['titulo']}\nDescrição: {copy['descricao']}\nTrecho:\n{trecho}")
-            if not v["aprovado"]:
-                st["log"].append(f"rejeitado: {copy['titulo']} ({v.get('motivo')})")
-                continue
-            titulo = v.get("titulo_corrigido") or copy["titulo"]
-            arq = f"{pasta}/{i:02d}_{c['tipo']}.mp4"
-            cortar(vid, c, arq)
-            slot = proximo_slot(st["ultimo_slot"])
-            enviar(arq, titulo, copy["descricao"] + f"\n\nLive completa: https://www.youtube.com/watch?v={vid}",
-                   copy["tags"], slot)
-            st["ultimo_slot"] = slot.isoformat()
-            os.remove(arq)
-            st["log"].append(f"agendado {slot:%d/%m %H:%M} UTC: {titulo}")
-            print(st["log"][-1])
-            salvar(st)
-        except Exception:
-            traceback.print_exc()
-            st["log"].append(f"falha no corte {i}")
-    return True
-
-def rodar():
-    st = carregar()
-    for live in listar_lives(os.environ["CANAL_URL"]):
-        vid = live["id"]
-        if vid in st["processadas"]:
-            continue
-        st["tentativas"][vid] = st["tentativas"].get(vid, 0) + 1
-        try:
-            print("processando:", live.get("title"))
-            if processar_live(vid, st) or st["tentativas"][vid] >= 4:
-                st["processadas"].append(vid)
-        except Exception:
-            traceback.print_exc()
-        salvar(st)
-        break  # 1 live por rodada: respeita a cota diária do YouTube
-    salvar(st)
-
-if __name__ == "__main__":
-    if len(sys.argv) > 1 and sys.argv[1] == "test":
-        print(editor('Responda {"ok":true}'))
-    else:
-        rodar()
+            if c["fim"] - c["inicio"]
