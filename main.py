@@ -1,10 +1,8 @@
-
 import os
 import re
 import json
 import subprocess
 import tempfile
-import shutil
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -12,35 +10,27 @@ from google import genai
 from google.genai import types
 
 
-# ================= CONFIGURAÇÃO =================
+# ==================================================
+# CONFIGURAÇÕES
+# ==================================================
 
 VIDEO_URL = os.getenv("VIDEO_URL", "").strip()
 API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
-
-OUTPUT = Path("saida")
-STATE_FILE = Path("estado.json")
+MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 MAX_SHORTS = int(os.getenv("MAX_SHORTS", "2"))
 MIN_SECONDS = 20
 MAX_SECONDS = 60
 
+OUTPUT = Path("saida")
+STATE_FILE = Path("estado.json")
+
 OUTPUT.mkdir(exist_ok=True)
 
 
-# ================= UTILIDADES =================
-
-def executar(args, capture=True):
-    resultado = subprocess.run(
-        args,
-        text=True,
-        capture_output=capture
-    )
-    if resultado.returncode != 0:
-        erro = resultado.stderr[-3000:] if resultado.stderr else "Erro desconhecido"
-        raise RuntimeError(erro)
-    return resultado
-
+# ==================================================
+# ESTADO E UTILIDADES
+# ==================================================
 
 def salvar_estado(dados):
     STATE_FILE.write_text(
@@ -49,66 +39,107 @@ def salvar_estado(dados):
     )
 
 
+def executar(args, capture=True):
+    resultado = subprocess.run(
+        args,
+        text=True,
+        capture_output=capture
+    )
+
+    if resultado.returncode != 0:
+        erro = resultado.stderr[-4000:] if resultado.stderr else (
+            "Erro desconhecido"
+        )
+        raise RuntimeError(erro)
+
+    return resultado
+
+
+def comando_ytdlp():
+    return [
+        "yt-dlp",
+        "--js-runtimes", "node",
+        "--remote-components", "ejs:github",
+        "--extractor-retries", "3",
+        "--retries", "3",
+        "--socket-timeout", "30"
+    ]
+
+
 def tempo_segundos(valor):
     partes = valor.replace(",", ".").split(":")
+
     if len(partes) == 3:
-        return int(partes[0]) * 3600 + int(partes[1]) * 60 + float(partes[2])
+        return (
+            int(partes[0]) * 3600
+            + int(partes[1]) * 60
+            + float(partes[2])
+        )
+
     if len(partes) == 2:
         return int(partes[0]) * 60 + float(partes[1])
+
     raise ValueError("Timestamp inválido: " + valor)
 
 
-def timestamp_vtt(segundos):
+def timestamp_srt(segundos):
     horas = int(segundos // 3600)
     minutos = int((segundos % 3600) // 60)
     segundos_restantes = segundos % 60
+
     return (
         f"{horas:02}:{minutos:02}:"
         f"{segundos_restantes:06.3f}".replace(".", ",")
     )
 
 
-# ================= LEGENDAS =================
+# ==================================================
+# LEGENDAS
+# ==================================================
 
 def baixar_legendas(video_id, pasta):
-    executar([
-        "yt-dlp",
-        "--skip-download",
-        "--write-auto-subs",
-        "--write-subs",
-        "--sub-langs", "pt.*,pt",
-        "--sub-format", "vtt",
-        "-o", str(pasta / "legenda"),
-        f"https://www.youtube.com/watch?v={video_id}"
-    ])
+    executar(
+        comando_ytdlp() + [
+            "--skip-download",
+            "--write-auto-subs",
+            "--write-subs",
+            "--sub-langs", "pt.*,pt",
+            "--sub-format", "vtt",
+            "-o", str(pasta / "legenda"),
+            f"https://www.youtube.com/watch?v={video_id}"
+        ]
+    )
 
     arquivos = sorted(pasta.glob("legenda*.vtt"))
 
     if not arquivos:
         raise RuntimeError(
-            "Não foram encontradas legendas em português. "
-            "A produção foi interrompida."
+            "Não foram encontradas legendas em português."
         )
 
-    arquivo = arquivos[0]
-    conteudo = arquivo.read_text(encoding="utf-8", errors="replace")
+    conteudo = arquivos[0].read_text(
+        encoding="utf-8",
+        errors="replace"
+    )
 
     padrao = re.compile(
         r"(\d{1,2}:)?\d{2}:\d{2}[.,]\d{3}\s*-->\s*"
         r"(\d{1,2}:)?\d{2}:\d{2}[.,]\d{3}"
     )
 
-    linhas = conteudo.splitlines()
     segmentos = []
     atual = None
 
-    for linha in linhas:
+    for linha in conteudo.splitlines():
         linha = linha.strip()
 
         if "-->" in linha and padrao.search(linha):
             partes = linha.split("-->")
             inicio = tempo_segundos(partes[0].strip())
-            fim = tempo_segundos(partes[1].strip().split()[0])
+            fim = tempo_segundos(
+                partes[1].strip().split()[0]
+            )
+
             atual = (inicio, fim)
             continue
 
@@ -127,20 +158,22 @@ def baixar_legendas(video_id, pasta):
                     "fim": atual[1],
                     "texto": texto
                 })
+
             atual = None
 
     if not segmentos:
-        raise RuntimeError("O arquivo de legendas está vazio ou ilegível.")
+        raise RuntimeError("Legendas vazias ou ilegíveis.")
 
     return segmentos
 
 
-# ================= GEMINI =================
+# ==================================================
+# ANÁLISE COM GEMINI
+# ==================================================
 
 def selecionar_cortes(segmentos, duracao):
     cliente = genai.Client(api_key=API_KEY)
 
-    # Divide a transcrição em blocos para evitar prompts excessivos.
     blocos = []
     bloco = []
     limite = 0
@@ -148,7 +181,8 @@ def selecionar_cortes(segmentos, duracao):
     for segmento in segmentos:
         linha = (
             f"[{segmento['inicio']:.2f} - "
-            f"{segmento['fim']:.2f}] {segmento['texto']}"
+            f"{segmento['fim']:.2f}] "
+            f"{segmento['texto']}"
         )
 
         if limite + len(linha) > 18000 and bloco:
@@ -165,11 +199,14 @@ def selecionar_cortes(segmentos, duracao):
     candidatos = []
 
     for numero, texto in enumerate(blocos, start=1):
+        print(f"Analisando bloco {numero}/{len(blocos)}...")
+
         prompt = f"""
 Você é um editor profissional de vídeos curtos.
 
-Analise esta transcrição de uma live e encontre os melhores momentos
-que funcionem sozinhos, sem depender de contexto externo.
+Analise esta transcrição de uma live.
+
+Encontre os melhores momentos que funcionem sozinhos.
 
 Priorize:
 - Momentos engraçados e espontâneos.
@@ -177,14 +214,19 @@ Priorize:
 - Histórias interessantes.
 - Opiniões fortes sem distorção.
 - Momentos emocionantes.
+- Interações que prendam a atenção.
 
-Escolha no máximo 3 candidatos deste bloco.
+Escolha no máximo 3 candidatos.
 
 Cada corte deve ter entre 20 e 60 segundos.
+
 Os tempos precisam estar dentro dos timestamps fornecidos.
+
 Não invente falas nem acontecimentos.
+Não escolha trechos sem conteúdo interessante.
 
 Responda SOMENTE JSON neste formato:
+
 {{
   "cortes": [
     {{
@@ -195,7 +237,7 @@ Responda SOMENTE JSON neste formato:
   ]
 }}
 
-BLOCO {numero}:
+TRANSCRIÇÃO:
 {texto}
 """
 
@@ -206,6 +248,9 @@ BLOCO {numero}:
                 response_mime_type="application/json"
             )
         )
+
+        if not resposta.text:
+            continue
 
         dados = json.loads(resposta.text)
         candidatos.extend(dados.get("cortes", []))
@@ -228,11 +273,12 @@ BLOCO {numero}:
                     "fim": fim,
                     "motivo": str(corte.get("motivo", ""))
                 })
+
         except (KeyError, TypeError, ValueError):
             continue
 
-    # Evita cortes sobrepostos.
     validos.sort(key=lambda x: x["inicio"])
+
     selecionados = []
 
     for corte in validos:
@@ -249,29 +295,42 @@ BLOCO {numero}:
             break
 
     if not selecionados:
-        raise RuntimeError("Gemini não encontrou cortes válidos.")
+        raise RuntimeError(
+            "O Gemini não encontrou cortes válidos."
+        )
 
     return selecionados
 
 
-# ================= RENDERIZAÇÃO =================
+# ==================================================
+# CRIAÇÃO DAS LEGENDAS DOS CORTES
+# ==================================================
 
 def criar_legenda(segmentos, inicio, fim, destino):
     linhas = []
+    indice = 1
 
-    for s in segmentos:
-        ini = max(s["inicio"], inicio)
-        end = min(s["fim"], fim)
+    for segmento in segmentos:
+        ini = max(segmento["inicio"], inicio)
+        end = min(segmento["fim"], fim)
 
         if end <= ini:
             continue
 
         linhas.extend([
-            str(len(linhas) + 1),
-            f"{timestamp_vtt(ini - inicio)} --> {timestamp_vtt(end - inicio)}",
-            s["texto"],
+            str(indice),
+            (
+                f"{timestamp_srt(ini - inicio)} --> "
+                f"{timestamp_srt(end - inicio)}"
+            ),
+            segmento["texto"],
             ""
         ])
+
+        indice += 1
+
+    if not linhas:
+        raise RuntimeError("Não há legendas para este corte.")
 
     destino.write_text(
         "\n".join(linhas),
@@ -279,12 +338,22 @@ def criar_legenda(segmentos, inicio, fim, destino):
     )
 
 
+# ==================================================
+# RENDERIZAÇÃO DOS VÍDEOS
+# ==================================================
+
 def renderizar(video, segmentos, corte, numero, pasta):
     inicio = corte["inicio"]
     fim = corte["fim"]
 
     legenda = pasta / f"corte_{numero}.srt"
-    criar_legenda(segmentos, inicio, fim, legenda)
+
+    criar_legenda(
+        segmentos,
+        inicio,
+        fim,
+        legenda
+    )
 
     destino = OUTPUT / f"short_{numero:02}.mp4"
 
@@ -317,10 +386,12 @@ def renderizar(video, segmentos, corte, numero, pasta):
         str(destino)
     ])
 
-    if not destino.exists() or destino.stat().st_size < 100_000:
-        raise RuntimeError(f"Arquivo inválido: {destino}")
+    if not destino.exists() or destino.stat().st_size < 100000:
+        raise RuntimeError(
+            f"Arquivo inválido: {destino}"
+        )
 
-    executar([
+    resultado = executar([
         "ffprobe",
         "-v", "error",
         "-show_entries", "format=duration",
@@ -328,10 +399,19 @@ def renderizar(video, segmentos, corte, numero, pasta):
         str(destino)
     ])
 
+    duracao_final = float(resultado.stdout.strip())
+
+    if not 15 <= duracao_final <= 65:
+        raise RuntimeError(
+            f"Duração inesperada no corte {numero}."
+        )
+
     return destino
 
 
-# ================= EXECUÇÃO PRINCIPAL =================
+# ==================================================
+# EXECUÇÃO PRINCIPAL
+# ==================================================
 
 def main():
     estado = {
@@ -346,56 +426,96 @@ def main():
 
     try:
         if not VIDEO_URL:
-            raise RuntimeError("Configure o segredo VIDEO_URL no GitHub.")
+            raise RuntimeError(
+                "Configure o segredo VIDEO_URL no GitHub."
+            )
 
         if not API_KEY:
-            raise RuntimeError("Configure o segredo GEMINI_API_KEY no GitHub.")
+            raise RuntimeError(
+                "Configure o segredo GEMINI_API_KEY no GitHub."
+            )
+
+        # Limpa resultados antigos para não misturar execuções.
+        for arquivo in OUTPUT.glob("short_*.mp4"):
+            arquivo.unlink()
 
         with tempfile.TemporaryDirectory() as temporario:
             pasta = Path(temporario)
 
             print("Verificando vídeo...")
-            info = json.loads(executar([
-                "yt-dlp",
-                "--dump-single-json",
-                "--no-warnings",
-                VIDEO_URL
-            ]).stdout)
+
+            info = json.loads(
+                executar(
+                    comando_ytdlp() + [
+                        "--dump-single-json",
+                        "--no-warnings",
+                        VIDEO_URL
+                    ]
+                ).stdout
+            )
 
             video_id = info.get("id")
             duracao = float(info.get("duration") or 0)
             titulo = info.get("title", "Vídeo sem título")
 
             if not video_id or duracao <= 0:
-                raise RuntimeError("Não foi possível validar o vídeo.")
+                raise RuntimeError(
+                    "Não foi possível validar o vídeo."
+                )
 
             if duracao > 6 * 3600:
-                raise RuntimeError("Vídeo maior que o limite de 6 horas.")
+                raise RuntimeError(
+                    "Vídeo maior que o limite de 6 horas."
+                )
+
+            estado["titulo_origem"] = titulo
+            estado["duracao_origem_segundos"] = duracao
+            salvar_estado(estado)
 
             print("Baixando legendas...")
-            segmentos = baixar_legendas(video_id, pasta)
+
+            segmentos = baixar_legendas(
+                video_id,
+                pasta
+            )
 
             print("Analisando os melhores momentos...")
-            cortes = selecionar_cortes(segmentos, duracao)
+
+            cortes = selecionar_cortes(
+                segmentos,
+                duracao
+            )
 
             print("Baixando vídeo autorizado...")
-            arquivo_video = pasta / "video.mp4"
 
-            executar([
-                "yt-dlp",
-                "-f", "bv*[height<=1080]+ba/b[height<=1080]",
-                "--merge-output-format", "mp4",
-                "-o", str(arquivo_video),
-                VIDEO_URL
-            ])
+            executar(
+                comando_ytdlp() + [
+                    "-f",
+                    "bv*[height<=1080]+ba/b[height<=1080]",
+                    "--merge-output-format", "mp4",
+                    "-o", str(pasta / "video.%(ext)s"),
+                    VIDEO_URL
+                ]
+            )
 
-            if not arquivo_video.exists():
-                encontrados = list(pasta.glob("video.*"))
-                if not encontrados:
-                    raise RuntimeError("Download do vídeo não encontrado.")
-                arquivo_video = encontrados[0]
+            encontrados = list(pasta.glob("video.*"))
+
+            encontrados = [
+                arquivo for arquivo in encontrados
+                if arquivo.suffix.lower() in (
+                    ".mp4", ".mkv", ".webm"
+                )
+            ]
+
+            if not encontrados:
+                raise RuntimeError(
+                    "Download do vídeo não encontrado."
+                )
+
+            arquivo_video = encontrados[0]
 
             print("Produzindo cortes...")
+
             for numero, corte in enumerate(cortes, start=1):
                 caminho = renderizar(
                     arquivo_video,
@@ -416,20 +536,24 @@ def main():
                 salvar_estado(estado)
 
         estado["status"] = "concluido_para_revisao"
-        estado["titulo_origem"] = titulo
-        estado["duracao_origem_segundos"] = duracao
         estado["total_cortes"] = len(estado["cortes"])
+
         salvar_estado(estado)
 
         print("PRODUÇÃO CONCLUÍDA.")
         print(f"Cortes gerados: {len(estado['cortes'])}")
-        print("Os arquivos estão na pasta saida/.")
+        print("Arquivos disponíveis em saida/.")
         print("Nenhum vídeo foi publicado.")
 
     except Exception as erro:
         estado["status"] = "falhou"
         estado["erro"] = str(erro)
+
         salvar_estado(estado)
+
+        print("ERRO NA PRODUÇÃO:")
+        print(str(erro))
+
         raise
 
 
