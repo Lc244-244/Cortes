@@ -1,4 +1,3 @@
 google-genai
 yt-dlp[default]
-google-api-python-client
-google-auth
+
