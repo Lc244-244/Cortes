@@ -165,7 +165,7 @@ def processar_live(vid, st):
 
 def rodar():
     st = carregar()
-    for live in listar_lives(os.environ["CANAL_URL"]):
+     for live in listar_lives(os.environ["CANAL_URL"].strip()):
         vid = live["id"]
         if vid in st["processadas"]: continue
         st["tentativas"][vid] = st["tentativas"].get(vid, 0) + 1
