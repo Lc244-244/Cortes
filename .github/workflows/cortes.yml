@@ -1,3 +1,4 @@
+
 name: Gerar cortes de lives
 
 on:
@@ -19,6 +20,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+
       - name: Preparar Node.js
         uses: actions/setup-node@v4
         with:
@@ -44,6 +46,12 @@ jobs:
           python --version
           ffmpeg -version
           yt-dlp --version
+
+      - name: Testar acesso publico ao YouTube
+        run: |
+          curl -L -sS -o /dev/null \
+            -w "HTTP: %{http_code}\n" \
+            "https://www.youtube.com/watch?v=8pCu7jaB63g"
 
       - name: Produzir cortes
         env:
